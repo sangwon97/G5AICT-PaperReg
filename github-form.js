@@ -11,9 +11,9 @@ function toBase64(bytes) {
     text += String.fromCharCode(...bytes.subarray(i, i + 16384));
   return btoa(text);
 }
-async function connection() {
+async function connection(requireWrite = true) {
   const token = byId('githubToken').value.trim();
-  if (!token) throw new Error('이 저장소의 Contents 읽기·쓰기 토큰을 입력하세요.');
+  if (requireWrite && !token) throw new Error('새 작업을 접수하려면 이 저장소의 Contents 읽기·쓰기 토큰을 입력하세요.');
   let key;
   try {
     const bytes = Uint8Array.from(atob(byId('pairKey').value.trim()), char => char.charCodeAt(0));
@@ -23,10 +23,26 @@ async function connection() {
   return {token, key};
 }
 const githubUrl = path => 'https://api.github.com/repos/' + paperRepo + '/contents/' + path;
-async function ghError(response) {
-  if (response.status === 401 || response.status === 403)
-    return new Error('GitHub 인증, 토큰 권한 또는 요청 한도를 확인하세요. HTTP ' + response.status);
-  return new Error('GitHub 요청 실패 · HTTP ' + response.status);
+async function ghError(response, stage) {
+  const details = await response.json().catch(()=>({}));
+  const reason = typeof details?.message === 'string' ? details.message.slice(0,320) : '';
+  const remaining = response.headers.get('x-ratelimit-remaining');
+  const after = response.headers.get('retry-after');
+  const reset = response.headers.get('x-ratelimit-reset');
+  let action = '';
+  if (response.status === 429 || (response.status === 403 &&
+      (remaining === '0' || after !== null || /rate limit|abuse detection/i.test(reason)))) {
+    const until = after && /^\d+$/.test(after) ? Date.now()+Number(after)*1000 :
+      remaining === '0' && reset ? Number(reset)*1000 : NaN;
+    action = 'GitHub 요청 한도에 도달했습니다. ' + (Number.isFinite(until)
+      ? new Date(until).toLocaleString('ko-KR')+' 이후 다시 시도하세요.' : '잠시 후 다시 시도하세요.');
+  } else if (response.status === 401) {
+    action = 'GitHub가 토큰을 인증하지 못했습니다. 토큰 값과 만료일을 확인하세요.';
+  } else if (stage === '작업 접수' && response.status === 403 &&
+      /resource not accessible|write access|permission to .* denied/i.test(reason)) {
+    action = '토큰의 Repository access에서 G5AICT-PaperReg를 선택하고 Contents를 Read and write로 설정하세요. 발급 계정에도 저장소 쓰기 권한이 필요합니다.';
+  }
+  return new Error([stage+' 실패 (HTTP '+response.status+')',action,reason].filter(Boolean).join('\n'));
 }
 async function submitPaper(id, payload, {token, key}) {
   const nonce = crypto.getRandomValues(new Uint8Array(12));
@@ -38,13 +54,16 @@ async function submitPaper(id, payload, {token, key}) {
     method:'PUT', headers:{Authorization:'Bearer '+token, 'Content-Type':'application/json'},
     body:JSON.stringify({branch:jobsBranch, message:'Submit '+id, content:btoa(toBase64(blob))})
   });
-  if (!response.ok) throw await ghError(response);
+  if (!response.ok) throw await ghError(response, '작업 접수');
 }
 async function getPaper(id, {token, key}, update) {
   update('접수된 작업 '+id+' · PC의 분석 결과를 기다리는 중');
   const url = githubUrl('results/'+id+'.bin')+'?ref='+jobsBranch;
-  for (let attempt=0; attempt<120; attempt++) {
-    const res = await fetch(url,{cache:'no-store',headers:{Authorization:'Bearer '+token, Accept:'application/vnd.github.raw+json'}});
+  const headers = {Accept:'application/vnd.github.raw+json'};
+  if (token) headers.Authorization = 'Bearer '+token;
+  const interval = token ? 10000 : 30000;
+  for (let attempt=0; attempt*interval<600000; attempt++) {
+    const res = await fetch(url,{cache:'no-store',headers});
     if (res.ok) {
       let result;
       try {
@@ -56,8 +75,8 @@ async function getPaper(id, {token, key}, update) {
       if (result.error) throw new Error(result.error);
       return result.paper;
     }
-    if (res.status !== 404) throw await ghError(res);
-    await new Promise(resolve=>setTimeout(resolve,5000));
+    if (res.status !== 404) throw await ghError(res, '결과 조회');
+    await new Promise(resolve=>setTimeout(resolve,interval));
   }
   throw new Error('PC의 처리 결과를 기다리고 있습니다. 같은 작업을 다시 조회할 수 있습니다.');
 }

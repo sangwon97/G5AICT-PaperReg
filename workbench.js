@@ -23,7 +23,7 @@ async function analyzePaper(resume=false) {
      data=await response.json();
      if(!response.ok)throw new Error(data.error||'분석 실패');
    } else {
-     const auth=await connection();
+     const auth=await connection(!resume);
      let id=location.hash.slice(1);
      if(!resume) {
        id=crypto.randomUUID().replaceAll('-','');
