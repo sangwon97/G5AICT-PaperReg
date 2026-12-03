@@ -36,7 +36,7 @@ async function submitPaper(id, payload, {token, key}) {
   blob.set(nonce); blob.set(cipher,12);
   const response = await fetch(githubUrl('pending/'+id+'.bin'), {
     method:'PUT', headers:{Authorization:'Bearer '+token, 'Content-Type':'application/json'},
-    body:JSON.stringify({branch:jobsBranch, message:'Submit '+id, content:toBase64(blob)})
+    body:JSON.stringify({branch:jobsBranch, message:'Submit '+id, content:btoa(toBase64(blob))})
   });
   if (!response.ok) throw await ghError(response);
 }
@@ -46,9 +46,9 @@ async function getPaper(id, {token, key}, update) {
   for (let attempt=0; attempt<120; attempt++) {
     const res = await fetch(url,{cache:'no-store',headers:{Authorization:'Bearer '+token, Accept:'application/vnd.github.raw+json'}});
     if (res.ok) {
-      const blob = new Uint8Array(await res.arrayBuffer());
       let result;
       try {
+        const blob = Uint8Array.from(atob(await res.text()), char=>char.charCodeAt(0));
         const data = await crypto.subtle.decrypt({name:'AES-GCM',iv:blob.slice(0,12),
           additionalData:codec.encode(id+'/result')},key,blob.slice(12));
         result = JSON.parse(new TextDecoder().decode(data));
